@@ -88,8 +88,8 @@ CREATE TABLE shelves (
     author_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     title       TEXT NOT NULL,
     description TEXT NOT NULL,
+    searchable  BOOLEAN NOT NULL DEFAULT true,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-    searchable  BOOLEAN NOT NULL DEFAULT true;
 );
 
 -- ─── Shelf categorization ─────────────────────────────────
@@ -143,8 +143,8 @@ CREATE TABLE anchors (
     author_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     shelf_id    UUID REFERENCES shelves(id) ON DELETE RESTRICT,
     content     TEXT NOT NULL,
+    searchable  BOOLEAN NOT NULL DEFAULT true,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-    searchable  BOOLEAN NOT NULL DEFAULT true;
 );
 
 -- ─── Anchor categorization ────────────────────────────────
@@ -333,3 +333,43 @@ CREATE TABLE bookmarks (
 );
 
 CREATE INDEX idx_bookmarks_user ON bookmarks(user_id);
+
+-- ─── Drafts ───────────────────────────────────────────────
+
+CREATE TABLE drafts (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id   UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    shelf_id    UUID REFERENCES shelves(id) ON DELETE SET NULL,
+    content     TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_drafts_author ON drafts(author_id);
+
+-- ─── Notifications ────────────────────────────────────────
+
+CREATE TYPE notification_type AS ENUM (
+    'remark_on_anchor',
+    'reply_on_remark',
+    'append_on_reacted_anchor',
+    'append_on_replied_remark',
+    'new_follower',
+    'shelf_subscription',
+    'reaction_on_content',
+    'remark_referenced'
+);
+
+CREATE TABLE notifications (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type        notification_type NOT NULL,
+    actor_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_id   UUID,
+    target_type TEXT,
+    read        BOOLEAN NOT NULL DEFAULT false,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_notifications_user
+    ON notifications(user_id, read, created_at DESC);
