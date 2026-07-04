@@ -89,6 +89,7 @@ CREATE TABLE shelves (
     title       TEXT NOT NULL,
     description TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    searchable  BOOLEAN NOT NULL DEFAULT true;
 );
 
 -- ─── Shelf categorization ─────────────────────────────────
@@ -143,6 +144,7 @@ CREATE TABLE anchors (
     shelf_id    UUID REFERENCES shelves(id) ON DELETE RESTRICT,
     content     TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    searchable  BOOLEAN NOT NULL DEFAULT true;
 );
 
 -- ─── Anchor categorization ────────────────────────────────
