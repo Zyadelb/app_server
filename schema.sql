@@ -349,13 +349,13 @@ CREATE INDEX idx_drafts_author ON drafts(author_id);
 
 CREATE TABLE draft_categories (
     draft_id    UUID NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
-    category_id UUID REFERENCES categories(id) ON DELETE CASCADE,
+    category_id UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
     PRIMARY KEY (draft_id, category_id)
 );
 
 CREATE TABLE draft_subcategories (
     draft_id       UUID NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
-    subcategory_id UUID REFERENCES subcategories(id) ON DELETE CASCADE,
+    subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
     PRIMARY KEY (draft_id, subcategory_id)
 );
 
