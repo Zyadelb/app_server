@@ -58,29 +58,6 @@ CREATE TABLE user_follows (
     CHECK (follower_id != following_id)
 );
 
--- ─── Subscriptions ────────────────────────────────────────
-
-CREATE TABLE category_subscriptions (
-    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    category_id UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, category_id)
-);
-
-CREATE TABLE subcategory_subscriptions (
-    user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, subcategory_id)
-);
-
-CREATE TABLE shelf_subscriptions (
-    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    shelf_id    UUID NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, shelf_id)
-);
-
 -- ─── Shelves ──────────────────────────────────────────────
 
 CREATE TABLE shelves (
@@ -135,6 +112,29 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER enforce_shelf_subcategory_limit
 BEFORE INSERT ON shelf_subcategories
 FOR EACH ROW EXECUTE FUNCTION check_shelf_subcategory_limit();
+
+-- ─── Subscriptions ────────────────────────────────────────
+
+CREATE TABLE category_subscriptions (
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    category_id UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, category_id)
+);
+
+CREATE TABLE subcategory_subscriptions (
+    user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, subcategory_id)
+);
+
+CREATE TABLE shelf_subscriptions (
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    shelf_id    UUID NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, shelf_id)
+);
 
 -- ─── Anchors ──────────────────────────────────────────────
 
