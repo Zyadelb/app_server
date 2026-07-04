@@ -347,6 +347,48 @@ CREATE TABLE drafts (
 
 CREATE INDEX idx_drafts_author ON drafts(author_id);
 
+CREATE TABLE draft_categories (
+    draft_id    UUID NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+    category_id UUID REFERENCES categories(id) ON DELETE CASCADE,
+    PRIMARY KEY (draft_id, category_id)
+);
+
+CREATE TABLE draft_subcategories (
+    draft_id       UUID NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+    subcategory_id UUID REFERENCES subcategories(id) ON DELETE CASCADE,
+    PRIMARY KEY (draft_id, subcategory_id)
+);
+
+CREATE OR REPLACE FUNCTION check_draft_category_limit()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF (SELECT COUNT(*) FROM draft_categories
+        WHERE draft_id = NEW.draft_id) >= 2 THEN
+        RAISE EXCEPTION 'A draft cannot belong to more than 2 categories';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_draft_category_limit
+BEFORE INSERT ON draft_categories
+FOR EACH ROW EXECUTE FUNCTION check_draft_category_limit();
+
+CREATE OR REPLACE FUNCTION check_draft_subcategory_limit()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF (SELECT COUNT(*) FROM draft_subcategories
+        WHERE draft_id = NEW.draft_id) >= 3 THEN
+        RAISE EXCEPTION 'A draft cannot belong to more than 3 subcategories';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_draft_subcategory_limit
+BEFORE INSERT ON draft_subcategories
+FOR EACH ROW EXECUTE FUNCTION check_draft_subcategory_limit();
+
 -- ─── Notifications ────────────────────────────────────────
 
 CREATE TYPE notification_type AS ENUM (
