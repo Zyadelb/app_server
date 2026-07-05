@@ -415,3 +415,22 @@ CREATE TABLE notifications (
 
 CREATE INDEX idx_notifications_user
     ON notifications(user_id, read, created_at DESC);
+
+-- ─── Statistics ────────────────────────────────────────
+
+CREATE TABLE anchor_impressions (
+    anchor_id  UUID NOT NULL REFERENCES anchors(id) ON DELETE CASCADE,
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (anchor_id, user_id)
+);
+
+CREATE TABLE anchor_views (
+    anchor_id  UUID NOT NULL REFERENCES anchors(id) ON DELETE CASCADE,
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (anchor_id, user_id)
+);
+
+CREATE INDEX idx_anchor_impressions ON anchor_impressions(anchor_id);
+CREATE INDEX idx_anchor_views ON anchor_views(anchor_id);
