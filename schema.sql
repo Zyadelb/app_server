@@ -3,6 +3,12 @@
 -- Not needed on PostgreSQL 13+, included as a safeguard
 -- CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+CREATE TABLE languages (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code        TEXT NOT NULL UNIQUE,  -- e.g. 'en', 'ar', 'de'
+    name        TEXT NOT NULL          -- e.g. 'English', 'Arabic', 'German'
+);
+
 -- ─── Enums ────────────────────────────────────────────────
 
 CREATE TYPE reaction_type AS ENUM (
@@ -28,6 +34,13 @@ CREATE TABLE users (
     tier            user_tier NOT NULL DEFAULT 'free',
     bookmark_limit  INTEGER NOT NULL DEFAULT 3,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE user_languages (
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    language_id UUID NOT NULL REFERENCES languages(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,  -- 1 = most preferred
+    PRIMARY KEY (user_id, language_id)
 );
 
 -- ─── Categories ───────────────────────────────────────────
@@ -63,6 +76,7 @@ CREATE TABLE user_follows (
 CREATE TABLE shelves (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     author_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    language_id UUID NOT NULL REFERENCES languages(id) ON DELETE RESTRICT,
     title       TEXT NOT NULL,
     description TEXT NOT NULL,
     searchable  BOOLEAN NOT NULL DEFAULT true,
@@ -140,8 +154,10 @@ CREATE TABLE shelf_subscriptions (
 
 CREATE TABLE anchors (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    title       TEXT NOT NULL,
     author_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     shelf_id    UUID REFERENCES shelves(id) ON DELETE RESTRICT,
+    language_id UUID NOT NULL REFERENCES languages(id) ON DELETE RESTRICT,
     content     TEXT NOT NULL,
     searchable  BOOLEAN NOT NULL DEFAULT true,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -340,6 +356,7 @@ CREATE TABLE drafts (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     author_id   UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     shelf_id    UUID REFERENCES shelves(id) ON DELETE SET NULL,
+    language_id UUID NOT NULL REFERENCES languages(id) ON DELETE RESTRICT,
     content     TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
