@@ -136,12 +136,22 @@ CREATE TABLE category_subscriptions (
     PRIMARY KEY (user_id, category_id)
 );
 
+-- direct subscriptions to a subcategory, independent of any category subscription
 CREATE TABLE subcategory_subscriptions (
     user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, subcategory_id)
 );
+
+-- explicit opt-outs from a category's inherited subcategory subscription
+CREATE TABLE subcategory_exclusions (
+    user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, subcategory_id)
+);
+
 
 CREATE TABLE shelf_subscriptions (
     user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
