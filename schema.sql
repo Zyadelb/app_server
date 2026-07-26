@@ -1,12 +1,7 @@
--- ─── Extensions ───────────────────────────────────────────
-
--- Not needed on PostgreSQL 13+, included as a safeguard
--- CREATE EXTENSION IF NOT EXISTS pgcrypto;
-
 CREATE TABLE languages (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    code        TEXT NOT NULL UNIQUE,  -- e.g. 'en', 'ar', 'de'
-    name        TEXT NOT NULL          -- e.g. 'English', 'Arabic', 'German'
+    code        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL
 );
 
 -- ─── Enums ────────────────────────────────────────────────
@@ -14,10 +9,6 @@ CREATE TABLE languages (
 CREATE TYPE reaction_type AS ENUM (
     'Agree', 'Disagree', 'Support', 'Inspired', 'Curious'
 );
-
-CREATE TYPE append_target AS ENUM ('anchor', 'remark');
-
-CREATE TYPE bookmark_target AS ENUM ('anchor', 'remark');
 
 CREATE TYPE user_tier AS ENUM ('free', 'paid');
 
@@ -39,7 +30,7 @@ CREATE TABLE users (
 CREATE TABLE user_languages (
     user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     language_id UUID NOT NULL REFERENCES languages(id) ON DELETE CASCADE,
-    position    INTEGER NOT NULL,  -- 1 = most preferred
+    position    INTEGER NOT NULL,
     PRIMARY KEY (user_id, language_id)
 );
 
@@ -85,23 +76,30 @@ CREATE TABLE shelves (
 
 -- ─── Shelf categorization ─────────────────────────────────
 
-CREATE TABLE shelf_categories (
-    shelf_id    UUID NOT NULL REFERENCES shelves(id) ON DELETE RESTRICT,
-    category_id UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-    PRIMARY KEY (shelf_id, category_id)
+CREATE TABLE shelf_categorization (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    shelf_id       UUID NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
+    category_id    UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    subcategory_id UUID REFERENCES subcategories(id) ON DELETE CASCADE
 );
 
-CREATE TABLE shelf_subcategories (
-    shelf_id       UUID NOT NULL REFERENCES shelves(id) ON DELETE RESTRICT,
-    subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
-    PRIMARY KEY (shelf_id, subcategory_id)
-);
+CREATE UNIQUE INDEX uq_shelf_categorization_row
+    ON shelf_categorization (shelf_id, category_id, subcategory_id) NULLS NOT DISTINCT;
+
+CREATE INDEX idx_shelf_categorization_shelf ON shelf_categorization(shelf_id);
+CREATE INDEX idx_shelf_categorization_category ON shelf_categorization(category_id);
+CREATE INDEX idx_shelf_categorization_subcategory ON shelf_categorization(subcategory_id);
 
 CREATE OR REPLACE FUNCTION check_shelf_category_limit()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF (SELECT COUNT(*) FROM shelf_categories
-        WHERE shelf_id = NEW.shelf_id) >= 2 THEN
+    IF (SELECT COUNT(DISTINCT category_id) FROM shelf_categorization
+        WHERE shelf_id = NEW.shelf_id) >= 2
+       AND NOT EXISTS (
+           SELECT 1 FROM shelf_categorization
+           WHERE shelf_id = NEW.shelf_id AND category_id = NEW.category_id
+       )
+    THEN
         RAISE EXCEPTION 'A shelf cannot belong to more than 2 categories';
     END IF;
     RETURN NEW;
@@ -109,23 +107,61 @@ END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER enforce_shelf_category_limit
-BEFORE INSERT ON shelf_categories
+BEFORE INSERT ON shelf_categorization
 FOR EACH ROW EXECUTE FUNCTION check_shelf_category_limit();
 
 CREATE OR REPLACE FUNCTION check_shelf_subcategory_limit()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF (SELECT COUNT(*) FROM shelf_subcategories
-        WHERE shelf_id = NEW.shelf_id) >= 3 THEN
-        RAISE EXCEPTION 'A shelf cannot belong to more than 3 subcategories';
+    IF NEW.subcategory_id IS NOT NULL
+       AND (SELECT COUNT(*) FROM shelf_categorization
+            WHERE shelf_id = NEW.shelf_id AND subcategory_id IS NOT NULL) >= 2
+    THEN
+        RAISE EXCEPTION 'A shelf cannot belong to more than 2 subcategories';
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER enforce_shelf_subcategory_limit
-BEFORE INSERT ON shelf_subcategories
+BEFORE INSERT ON shelf_categorization
 FOR EACH ROW EXECUTE FUNCTION check_shelf_subcategory_limit();
+
+CREATE OR REPLACE FUNCTION check_shelf_subcategory_matches_category()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.subcategory_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM subcategories
+        WHERE id = NEW.subcategory_id AND category_id = NEW.category_id
+    ) THEN
+        RAISE EXCEPTION 'Subcategory % does not belong to category %', NEW.subcategory_id, NEW.category_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_shelf_subcategory_matches_category
+BEFORE INSERT ON shelf_categorization
+FOR EACH ROW EXECUTE FUNCTION check_shelf_subcategory_matches_category();
+
+CREATE OR REPLACE FUNCTION check_shelf_category_subcategory_exclusivity()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM shelf_categorization
+        WHERE shelf_id = NEW.shelf_id
+          AND category_id = NEW.category_id
+          AND (subcategory_id IS NULL) != (NEW.subcategory_id IS NULL)
+    ) THEN
+        RAISE EXCEPTION 'Category % cannot be selected both with and without a subcategory on shelf %', NEW.category_id, NEW.shelf_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_shelf_category_subcategory_exclusivity
+BEFORE INSERT ON shelf_categorization
+FOR EACH ROW EXECUTE FUNCTION check_shelf_category_subcategory_exclusivity();
 
 -- ─── Subscriptions ────────────────────────────────────────
 
@@ -136,7 +172,6 @@ CREATE TABLE category_subscriptions (
     PRIMARY KEY (user_id, category_id)
 );
 
--- direct subscriptions to a subcategory, independent of any category subscription
 CREATE TABLE subcategory_subscriptions (
     user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
@@ -144,14 +179,12 @@ CREATE TABLE subcategory_subscriptions (
     PRIMARY KEY (user_id, subcategory_id)
 );
 
--- explicit opt-outs from a category's inherited subcategory subscription
 CREATE TABLE subcategory_exclusions (
     user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, subcategory_id)
 );
-
 
 CREATE TABLE shelf_subscriptions (
     user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -173,25 +206,35 @@ CREATE TABLE anchors (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE INDEX idx_anchors_shelf ON anchors(shelf_id);
+CREATE INDEX idx_anchors_author ON anchors(author_id);
+
 -- ─── Anchor categorization ────────────────────────────────
 
-CREATE TABLE anchor_categories (
-    anchor_id   UUID NOT NULL REFERENCES anchors(id) ON DELETE RESTRICT,
-    category_id UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-    PRIMARY KEY (anchor_id, category_id)
+CREATE TABLE anchor_categorization (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    anchor_id      UUID NOT NULL REFERENCES anchors(id) ON DELETE CASCADE,
+    category_id    UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    subcategory_id UUID REFERENCES subcategories(id) ON DELETE CASCADE
 );
 
-CREATE TABLE anchor_subcategories (
-    anchor_id      UUID NOT NULL REFERENCES anchors(id) ON DELETE RESTRICT,
-    subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
-    PRIMARY KEY (anchor_id, subcategory_id)
-);
+CREATE UNIQUE INDEX uq_anchor_categorization_row
+    ON anchor_categorization (anchor_id, category_id, subcategory_id) NULLS NOT DISTINCT;
+
+CREATE INDEX idx_anchor_categorization_anchor ON anchor_categorization(anchor_id);
+CREATE INDEX idx_anchor_categorization_category ON anchor_categorization(category_id);
+CREATE INDEX idx_anchor_categorization_subcategory ON anchor_categorization(subcategory_id);
 
 CREATE OR REPLACE FUNCTION check_anchor_category_limit()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF (SELECT COUNT(*) FROM anchor_categories
-        WHERE anchor_id = NEW.anchor_id) >= 2 THEN
+    IF (SELECT COUNT(DISTINCT category_id) FROM anchor_categorization
+        WHERE anchor_id = NEW.anchor_id) >= 2
+       AND NOT EXISTS (
+           SELECT 1 FROM anchor_categorization
+           WHERE anchor_id = NEW.anchor_id AND category_id = NEW.category_id
+       )
+    THEN
         RAISE EXCEPTION 'An anchor cannot belong to more than 2 categories';
     END IF;
     RETURN NEW;
@@ -199,40 +242,97 @@ END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER enforce_anchor_category_limit
-BEFORE INSERT ON anchor_categories
+BEFORE INSERT ON anchor_categorization
 FOR EACH ROW EXECUTE FUNCTION check_anchor_category_limit();
 
 CREATE OR REPLACE FUNCTION check_anchor_subcategory_limit()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF (SELECT COUNT(*) FROM anchor_subcategories
-        WHERE anchor_id = NEW.anchor_id) >= 3 THEN
-        RAISE EXCEPTION 'An anchor cannot belong to more than 3 subcategories';
+    IF NEW.subcategory_id IS NOT NULL
+       AND (SELECT COUNT(*) FROM anchor_categorization
+            WHERE anchor_id = NEW.anchor_id AND subcategory_id IS NOT NULL) >= 2
+    THEN
+        RAISE EXCEPTION 'An anchor cannot belong to more than 2 subcategories';
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER enforce_anchor_subcategory_limit
-BEFORE INSERT ON anchor_subcategories
+BEFORE INSERT ON anchor_categorization
 FOR EACH ROW EXECUTE FUNCTION check_anchor_subcategory_limit();
+
+CREATE OR REPLACE FUNCTION check_anchor_subcategory_matches_category()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.subcategory_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM subcategories
+        WHERE id = NEW.subcategory_id AND category_id = NEW.category_id
+    ) THEN
+        RAISE EXCEPTION 'Subcategory % does not belong to category %', NEW.subcategory_id, NEW.category_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_anchor_subcategory_matches_category
+BEFORE INSERT ON anchor_categorization
+FOR EACH ROW EXECUTE FUNCTION check_anchor_subcategory_matches_category();
+
+CREATE OR REPLACE FUNCTION check_anchor_category_subcategory_exclusivity()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM anchor_categorization
+        WHERE anchor_id = NEW.anchor_id
+          AND category_id = NEW.category_id
+          AND (subcategory_id IS NULL) != (NEW.subcategory_id IS NULL)
+    ) THEN
+        RAISE EXCEPTION 'Category % cannot be selected both with and without a subcategory on anchor %', NEW.category_id, NEW.anchor_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_anchor_category_subcategory_exclusivity
+BEFORE INSERT ON anchor_categorization
+FOR EACH ROW EXECUTE FUNCTION check_anchor_category_subcategory_exclusivity();
 
 -- ─── Appends ──────────────────────────────────────────────
 
-CREATE TABLE appends (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    author_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-    target_type append_target NOT NULL,
-    target_id   UUID NOT NULL,
-    content     TEXT NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+CREATE TABLE anchor_appends (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id  UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    anchor_id  UUID NOT NULL REFERENCES anchors(id) ON DELETE CASCADE,
+    content    TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_appends_target ON appends(target_type, target_id);
+CREATE INDEX idx_anchor_appends_anchor ON anchor_appends(anchor_id);
+
+CREATE TABLE anchor_remark_appends (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id  UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    remark_id  UUID NOT NULL REFERENCES anchor_remarks(id) ON DELETE CASCADE,
+    content    TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_anchor_remark_appends_remark ON anchor_remark_appends(remark_id);
+
+CREATE TABLE shelf_remark_appends (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id  UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    remark_id  UUID NOT NULL REFERENCES shelf_remarks(id) ON DELETE CASCADE,
+    content    TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_shelf_remark_appends_remark ON shelf_remark_appends(remark_id);
 
 -- ─── Remarks ──────────────────────────────────────────────
 
-CREATE TABLE remarks (
+CREATE TABLE anchor_remarks (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     author_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     anchor_id   UUID REFERENCES anchors(id) ON DELETE SET NULL,
@@ -241,49 +341,62 @@ CREATE TABLE remarks (
     UNIQUE (author_id, anchor_id)
 );
 
-CREATE OR REPLACE FUNCTION check_remark_not_self()
+CREATE INDEX idx_anchor_remarks_anchor ON anchor_remarks(anchor_id);
+
+CREATE TABLE shelf_remarks (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id   UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    shelf_id    UUID REFERENCES shelves(id) ON DELETE SET NULL,
+    content     TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (author_id, shelf_id)
+);
+
+CREATE INDEX idx_shelf_remarks_shelf ON shelf_remarks(shelf_id);
+
+CREATE OR REPLACE FUNCTION check_anchor_remark_not_self()
 RETURNS TRIGGER AS $$
 BEGIN
     IF NEW.anchor_id IS NOT NULL AND
-       (SELECT author_id FROM anchors
-        WHERE id = NEW.anchor_id) = NEW.author_id THEN
+       (SELECT author_id FROM anchors WHERE id = NEW.anchor_id) = NEW.author_id THEN
         RAISE EXCEPTION 'A user cannot remark their own anchor';
     END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER enforce_remark_not_self
-BEFORE INSERT ON remarks
-FOR EACH ROW EXECUTE FUNCTION check_remark_not_self();
+CREATE TRIGGER enforce_anchor_remark_not_self
+BEFORE INSERT ON anchor_remarks
+FOR EACH ROW EXECUTE FUNCTION check_anchor_remark_not_self();
 
--- ─── Sentinel remark ──────────────────────────────────────
--- Run this after creating your moderator account.
--- Replace the author_id value with your actual moderator UUID.
---
--- INSERT INTO remarks (id, author_id, anchor_id, content, created_at)
--- VALUES (
---     '00000000-0000-0000-0000-000000000000',
---     '<moderator-uuid>',
---     NULL,
---     '[deleted]',
---     now()
--- );
+CREATE OR REPLACE FUNCTION check_shelf_remark_not_self()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.shelf_id IS NOT NULL AND
+       (SELECT author_id FROM shelves WHERE id = NEW.shelf_id) = NEW.author_id THEN
+        RAISE EXCEPTION 'A user cannot remark their own shelf';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_shelf_remark_not_self
+BEFORE INSERT ON shelf_remarks
+FOR EACH ROW EXECUTE FUNCTION check_shelf_remark_not_self();
 
 -- ─── Remark references ────────────────────────────────────
 
-CREATE TABLE remark_references (
-    remark_id     UUID NOT NULL REFERENCES remarks(id) ON DELETE CASCADE,
-    referenced_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'
-                      REFERENCES remarks(id) ON DELETE SET DEFAULT,
+CREATE TABLE anchor_remark_references (
+    remark_id     UUID NOT NULL REFERENCES anchor_remarks(id) ON DELETE CASCADE,
+    referenced_id UUID REFERENCES anchor_remarks(id) ON DELETE SET NULL,
     PRIMARY KEY (remark_id, referenced_id),
     CHECK (remark_id != referenced_id)
 );
 
-CREATE OR REPLACE FUNCTION check_remark_reference_limit()
+CREATE OR REPLACE FUNCTION check_anchor_remark_reference_limit()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF (SELECT COUNT(*) FROM remark_references
+    IF (SELECT COUNT(*) FROM anchor_remark_references
         WHERE remark_id = NEW.remark_id) >= 3 THEN
         RAISE EXCEPTION 'A remark cannot reference more than 3 remarks';
     END IF;
@@ -291,19 +404,53 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER enforce_remark_reference_limit
-BEFORE INSERT ON remark_references
-FOR EACH ROW EXECUTE FUNCTION check_remark_reference_limit();
+CREATE TRIGGER enforce_anchor_remark_reference_limit
+BEFORE INSERT ON anchor_remark_references
+FOR EACH ROW EXECUTE FUNCTION check_anchor_remark_reference_limit();
+
+CREATE TABLE shelf_remark_references (
+    remark_id     UUID NOT NULL REFERENCES shelf_remarks(id) ON DELETE CASCADE,
+    referenced_id UUID REFERENCES shelf_remarks(id) ON DELETE SET NULL,
+    PRIMARY KEY (remark_id, referenced_id),
+    CHECK (remark_id != referenced_id)
+);
+
+CREATE OR REPLACE FUNCTION check_shelf_remark_reference_limit()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF (SELECT COUNT(*) FROM shelf_remark_references
+        WHERE remark_id = NEW.remark_id) >= 3 THEN
+        RAISE EXCEPTION 'A remark cannot reference more than 3 remarks';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_shelf_remark_reference_limit
+BEFORE INSERT ON shelf_remark_references
+FOR EACH ROW EXECUTE FUNCTION check_shelf_remark_reference_limit();
 
 -- ─── Replies ──────────────────────────────────────────────
 
-CREATE TABLE replies (
-    id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    author_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-    remark_id UUID NOT NULL REFERENCES remarks(id) ON DELETE CASCADE,
-    content   TEXT NOT NULL,
+CREATE TABLE anchor_remark_replies (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id  UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    remark_id  UUID NOT NULL REFERENCES anchor_remarks(id) ON DELETE CASCADE,
+    content    TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE INDEX idx_anchor_remark_replies_remark ON anchor_remark_replies(remark_id);
+
+CREATE TABLE shelf_remark_replies (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id  UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    remark_id  UUID NOT NULL REFERENCES shelf_remarks(id) ON DELETE CASCADE,
+    content    TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_shelf_remark_replies_remark ON shelf_remark_replies(remark_id);
 
 -- ─── Reactions ────────────────────────────────────────────
 
@@ -323,25 +470,57 @@ CREATE TABLE shelf_reactions (
     PRIMARY KEY (user_id, shelf_id)
 );
 
-CREATE TABLE remark_reactions (
+CREATE TABLE anchor_remark_reactions (
     user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    remark_id  UUID NOT NULL REFERENCES remarks(id) ON DELETE CASCADE,
+    remark_id  UUID NOT NULL REFERENCES anchor_remarks(id) ON DELETE CASCADE,
     type       reaction_type NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, remark_id)
 );
 
-CREATE TABLE reply_reactions (
+CREATE TABLE shelf_remark_reactions (
     user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    reply_id   UUID NOT NULL REFERENCES replies(id) ON DELETE CASCADE,
+    remark_id  UUID NOT NULL REFERENCES shelf_remarks(id) ON DELETE CASCADE,
+    type       reaction_type NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, remark_id)
+);
+
+CREATE TABLE anchor_remark_reply_reactions (
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reply_id   UUID NOT NULL REFERENCES anchor_remark_replies(id) ON DELETE CASCADE,
     type       reaction_type NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, reply_id)
 );
 
-CREATE TABLE append_reactions (
+CREATE TABLE shelf_remark_reply_reactions (
     user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    append_id  UUID NOT NULL REFERENCES appends(id) ON DELETE CASCADE,
+    reply_id   UUID NOT NULL REFERENCES shelf_remark_replies(id) ON DELETE CASCADE,
+    type       reaction_type NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, reply_id)
+);
+
+CREATE TABLE anchor_append_reactions (
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    append_id  UUID NOT NULL REFERENCES anchor_appends(id) ON DELETE CASCADE,
+    type       reaction_type NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, append_id)
+);
+
+CREATE TABLE anchor_remark_append_reactions (
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    append_id  UUID NOT NULL REFERENCES anchor_remark_appends(id) ON DELETE CASCADE,
+    type       reaction_type NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, append_id)
+);
+
+CREATE TABLE shelf_remark_append_reactions (
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    append_id  UUID NOT NULL REFERENCES shelf_remark_appends(id) ON DELETE CASCADE,
     type       reaction_type NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, append_id)
@@ -349,84 +528,101 @@ CREATE TABLE append_reactions (
 
 -- ─── Bookmarks ────────────────────────────────────────────
 
-CREATE TABLE bookmarks (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    target_type bookmark_target NOT NULL,
-    target_id   UUID NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (user_id, target_type, target_id)
+CREATE TABLE anchor_bookmarks (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    anchor_id  UUID REFERENCES anchors(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, anchor_id)
 );
 
-CREATE INDEX idx_bookmarks_user ON bookmarks(user_id);
+CREATE TABLE anchor_remark_bookmarks (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    remark_id  UUID REFERENCES anchor_remarks(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, remark_id)
+);
+
+CREATE TABLE shelf_remark_bookmarks (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    remark_id  UUID REFERENCES shelf_remarks(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, remark_id)
+);
+
+CREATE OR REPLACE FUNCTION check_bookmark_limit()
+RETURNS TRIGGER AS $$
+DECLARE
+    current_limit INTEGER;
+    current_count INTEGER;
+BEGIN
+    SELECT bookmark_limit INTO current_limit FROM users WHERE id = NEW.user_id;
+
+    SELECT
+        (SELECT COUNT(*) FROM anchor_bookmarks WHERE user_id = NEW.user_id) +
+        (SELECT COUNT(*) FROM anchor_remark_bookmarks WHERE user_id = NEW.user_id) +
+        (SELECT COUNT(*) FROM shelf_remark_bookmarks WHERE user_id = NEW.user_id)
+    INTO current_count;
+
+    IF current_count >= current_limit THEN
+        RAISE EXCEPTION 'User % has reached their bookmark limit of %', NEW.user_id, current_limit;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_anchor_bookmark_limit
+BEFORE INSERT ON anchor_bookmarks
+FOR EACH ROW EXECUTE FUNCTION check_bookmark_limit();
+
+CREATE TRIGGER enforce_anchor_remark_bookmark_limit
+BEFORE INSERT ON anchor_remark_bookmarks
+FOR EACH ROW EXECUTE FUNCTION check_bookmark_limit();
+
+CREATE TRIGGER enforce_shelf_remark_bookmark_limit
+BEFORE INSERT ON shelf_remark_bookmarks
+FOR EACH ROW EXECUTE FUNCTION check_bookmark_limit();
 
 -- ─── Drafts ───────────────────────────────────────────────
 
 CREATE TABLE drafts (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    author_id   UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    shelf_id    UUID REFERENCES shelves(id) ON DELETE SET NULL,
-    language_id UUID NOT NULL REFERENCES languages(id) ON DELETE RESTRICT,
-    content     TEXT NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    author_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title          TEXT NOT NULL DEFAULT '',
+    content        TEXT NOT NULL DEFAULT '',
+    language_id    UUID NOT NULL REFERENCES languages(id) ON DELETE RESTRICT,
+    shelf_id       UUID REFERENCES shelves(id) ON DELETE SET NULL,
+    categorization JSONB,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_drafts_author ON drafts(author_id);
-
-CREATE TABLE draft_categories (
-    draft_id    UUID NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
-    category_id UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-    PRIMARY KEY (draft_id, category_id)
-);
-
-CREATE TABLE draft_subcategories (
-    draft_id       UUID NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
-    subcategory_id UUID NOT NULL REFERENCES subcategories(id) ON DELETE CASCADE,
-    PRIMARY KEY (draft_id, subcategory_id)
-);
-
-CREATE OR REPLACE FUNCTION check_draft_category_limit()
-RETURNS TRIGGER AS $$
-BEGIN
-    IF (SELECT COUNT(*) FROM draft_categories
-        WHERE draft_id = NEW.draft_id) >= 2 THEN
-        RAISE EXCEPTION 'A draft cannot belong to more than 2 categories';
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER enforce_draft_category_limit
-BEFORE INSERT ON draft_categories
-FOR EACH ROW EXECUTE FUNCTION check_draft_category_limit();
-
-CREATE OR REPLACE FUNCTION check_draft_subcategory_limit()
-RETURNS TRIGGER AS $$
-BEGIN
-    IF (SELECT COUNT(*) FROM draft_subcategories
-        WHERE draft_id = NEW.draft_id) >= 3 THEN
-        RAISE EXCEPTION 'A draft cannot belong to more than 3 subcategories';
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER enforce_draft_subcategory_limit
-BEFORE INSERT ON draft_subcategories
-FOR EACH ROW EXECUTE FUNCTION check_draft_subcategory_limit();
 
 -- ─── Notifications ────────────────────────────────────────
 
 CREATE TYPE notification_type AS ENUM (
     'remark_on_anchor',
-    'reply_on_remark',
+    'remark_on_shelf',
+    'reply_on_anchor_remark',
+    'reply_on_shelf_remark',
     'append_on_reacted_anchor',
-    'append_on_replied_remark',
+    'append_on_reacted_anchor_remark',
+    'append_on_reacted_shelf_remark',
+    'append_on_replied_anchor_remark',
+    'append_on_replied_shelf_remark',
     'new_follower',
     'shelf_subscription',
-    'reaction_on_content',
-    'remark_referenced'
+    'reaction_on_anchor',
+    'reaction_on_shelf',
+    'reaction_on_anchor_remark',
+    'reaction_on_shelf_remark',
+    'reaction_on_anchor_remark_reply',
+    'reaction_on_shelf_remark_reply',
+    'anchor_remark_referenced',
+    'shelf_remark_referenced'
 );
 
 CREATE TABLE notifications (
@@ -435,13 +631,152 @@ CREATE TABLE notifications (
     type        notification_type NOT NULL,
     actor_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     target_id   UUID,
-    target_type TEXT,
     read        BOOLEAN NOT NULL DEFAULT false,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_notifications_user
     ON notifications(user_id, read, created_at DESC);
+
+CREATE INDEX idx_notifications_target ON notifications(target_id);
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_anchor()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type IN ('append_on_reacted_anchor', 'reaction_on_anchor');
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_anchor_delete
+BEFORE DELETE ON anchors
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_anchor();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_shelf()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type IN ('shelf_subscription', 'reaction_on_shelf');
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_shelf_delete
+BEFORE DELETE ON shelves
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_shelf();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_anchor_remark()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type IN (
+          'remark_on_anchor',
+          'reply_on_anchor_remark',
+          'append_on_replied_anchor_remark',
+          'reaction_on_anchor_remark',
+          'anchor_remark_referenced'
+      );
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_anchor_remark_delete
+BEFORE DELETE ON anchor_remarks
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_anchor_remark();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_shelf_remark()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type IN (
+          'remark_on_shelf',
+          'reply_on_shelf_remark',
+          'append_on_replied_shelf_remark',
+          'reaction_on_shelf_remark',
+          'shelf_remark_referenced'
+      );
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_shelf_remark_delete
+BEFORE DELETE ON shelf_remarks
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_shelf_remark();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_anchor_remark_reply()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type = 'reaction_on_anchor_remark_reply';
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_anchor_remark_reply_delete
+BEFORE DELETE ON anchor_remark_replies
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_anchor_remark_reply();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_shelf_remark_reply()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type = 'reaction_on_shelf_remark_reply';
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_shelf_remark_reply_delete
+BEFORE DELETE ON shelf_remark_replies
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_shelf_remark_reply();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_anchor_remark_append()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type = 'append_on_reacted_anchor_remark';
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_anchor_remark_append_delete
+BEFORE DELETE ON anchor_remark_appends
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_anchor_remark_append();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_shelf_remark_append()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type = 'append_on_reacted_shelf_remark';
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_shelf_remark_append_delete
+BEFORE DELETE ON shelf_remark_appends
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_shelf_remark_append();
+
+CREATE OR REPLACE FUNCTION cleanup_notifications_for_followed_user()
+RETURNS TRIGGER AS $$
+BEGIN
+    DELETE FROM notifications
+    WHERE target_id = OLD.id
+      AND type = 'new_follower';
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER cleanup_notifications_on_user_delete
+BEFORE DELETE ON users
+FOR EACH ROW EXECUTE FUNCTION cleanup_notifications_for_followed_user();
 
 -- ─── Statistics ────────────────────────────────────────
 
