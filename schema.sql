@@ -1,9 +1,3 @@
-CREATE TABLE languages (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    code        TEXT NOT NULL UNIQUE,
-    name        TEXT NOT NULL
-);
-
 -- ─── Enums ────────────────────────────────────────────────
 
 CREATE TYPE reaction_type AS ENUM (
@@ -11,6 +5,36 @@ CREATE TYPE reaction_type AS ENUM (
 );
 
 CREATE TYPE user_tier AS ENUM ('free', 'paid');
+
+CREATE TYPE notification_type AS ENUM (
+    'remark_on_anchor',
+    'remark_on_shelf',
+    'reply_on_anchor_remark',
+    'reply_on_shelf_remark',
+    'append_on_reacted_anchor',
+    'append_on_reacted_anchor_remark',
+    'append_on_reacted_shelf_remark',
+    'append_on_replied_anchor_remark',
+    'append_on_replied_shelf_remark',
+    'new_follower',
+    'shelf_subscription',
+    'reaction_on_anchor',
+    'reaction_on_shelf',
+    'reaction_on_anchor_remark',
+    'reaction_on_shelf_remark',
+    'reaction_on_anchor_remark_reply',
+    'reaction_on_shelf_remark_reply',
+    'anchor_remark_referenced',
+    'shelf_remark_referenced'
+);
+
+-- ─── Languages ────────────────────────────────────────────
+
+CREATE TABLE languages (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL
+);
 
 -- ─── Users ────────────────────────────────────────────────
 
@@ -602,28 +626,6 @@ CREATE TABLE drafts (
 CREATE INDEX idx_drafts_author ON drafts(author_id);
 
 -- ─── Notifications ────────────────────────────────────────
-
-CREATE TYPE notification_type AS ENUM (
-    'remark_on_anchor',
-    'remark_on_shelf',
-    'reply_on_anchor_remark',
-    'reply_on_shelf_remark',
-    'append_on_reacted_anchor',
-    'append_on_reacted_anchor_remark',
-    'append_on_reacted_shelf_remark',
-    'append_on_replied_anchor_remark',
-    'append_on_replied_shelf_remark',
-    'new_follower',
-    'shelf_subscription',
-    'reaction_on_anchor',
-    'reaction_on_shelf',
-    'reaction_on_anchor_remark',
-    'reaction_on_shelf_remark',
-    'reaction_on_anchor_remark_reply',
-    'reaction_on_shelf_remark_reply',
-    'anchor_remark_referenced',
-    'shelf_remark_referenced'
-);
 
 CREATE TABLE notifications (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
